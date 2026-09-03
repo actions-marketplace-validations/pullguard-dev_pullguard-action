@@ -12,6 +12,391 @@ _Customer-visible changes already live on `:latest` but not yet bundled into a c
 
 ---
 
+## [1.5.7] — 2026-08-29
+
+Follow-up to the v1.5.6 customer validation plus a proactive precision/recall sweep of the
+scanner against its own codebase. No breaking changes. Verified with **no loss of
+true-positive coverage** (labeled benchmark byte-identical per category; vulnerable-app
+sweep byte-stable per finding type; clean-OSS false-positive beds identical per finding).
+
+### Fixed — detection
+- DOM XSS: appending to an element's **own** markup (`el.innerHTML = el.innerHTML +
+  '<span>…</span>'`) is no longer reported — a v1.5.6 regression in the same rule. All
+  spellings of the operation agree; and a self-append that **also** concatenates a request
+  or record value (`el.innerHTML = el.innerHTML + '<td>' + user['first_name']`) is reported
+  again in the expanded form (the first fix had gone silent there). Copying one element's
+  HTML into another stays silent; a text read re-rendered as markup now fires.
+- Timing-attack detection: a "confirm your password" compare is suppressed when the
+  request handle is **inherited** from a base class rather than declared in the file — the
+  production shape behind the original report. A stored secret compared against a request
+  DTO field of the same name (`this.apiKey.equals(request.apiKey)`) still fires.
+- Findings from the language-specific rule set are anchored at the **actual match**
+  rather than the first occurrence of the matched text in the file (reports, SARIF
+  click-to-source, PR annotations).
+- Python `builtins.exec(…)` / `__builtins__.eval(…)` and JavaScript indirect eval
+  (`window.eval`, `globalThis.eval`, `self.eval`) are reported as the builtin they are;
+  other receivers (`session.exec`, `parser.eval`) stay silent.
+- Clean-code false positives removed: hand-rolled CSRF token checks (`x-csrf-token` +
+  compare) are recognised as CSRF protection; a handler that verifies its own bearer / API
+  token (`checkIngestToken(…)`, `requireAdminWrite(req, …)`) is recognised as guarded, and
+  a comment block between a route and its guard no longer hides the guard (while a
+  section-header comment between two routes still keeps them separate); a slash that opens a
+  string literal is no longer read as a regex in JavaScript (PHP/Python string regexes are
+  unaffected); a regex `.exec(…)` in a callee is no longer a cross-file command-injection
+  sink; a removed export is reported only when an importer actually references it;
+  identifiers inside comments never count toward naming-convention drift; SQLModel
+  `session.exec(…)`, Perl POD/backtick-in-comment, `JSON.parse(body)` on a response body,
+  Perl `t/` test trees (Perl files only), and value-object `equals(Object)` overrides no
+  longer fire.
+
+### Changed — release gates
+- Every corpus fixture is re-verdicted under semantics-preserving rewrites (line endings,
+  compound assignment, a request handle declared ⇄ inherited, an inline source hoisted into
+  a local, comment insertion, every code line echoed inside a comment) and must produce the
+  identical finding types and severities.
+- The clean-code false-positive gate and the vulnerable-app sweep refuse a scan that ran
+  below the Enterprise tier, crashed, or in which every baseline finding vanished at once.
+
+### Fixed — self-hosted server image
+- Base image pinned by digest; a `HEALTHCHECK` against `/healthz` that honours `PORT` and
+  `PULLGUARD_SERVER_HOST`.
+
+## [1.5.6] — 2026-08-28
+
+Patch wave driven by an external customer validation of v1.5.5 (every finding
+reproduced against the released image before being fixed).
+
+### Fixed — detection
+- Command injection: a request value passed **directly** as the argument of a
+  Node shell call (`execSync(req.query.cmd)`, `exec(req.body.command, …)`,
+  `spawn(req.params.bin, …)` and the `child_process.`-prefixed forms) is now
+  reported at CRITICAL, matching the already-detected "bind to a local first"
+  and string-concatenation spellings of the same vulnerability. Previously the
+  shortest spelling was silent. Scoped to genuine request-input accessors and
+  the shell verbs only — regex `.exec(...)`, logger/database `.exec…` methods,
+  and server-configuration reads through the request object do not fire.
+- Timing-attack detection now follows where a value CAME FROM rather than what
+  the variable is called: a value read from a secret store or a password/token
+  getter compared against request input is reported even when the variable
+  has a neutral name (`stored`, `expected`), and a call receiver such as
+  `user.getPassword().equals(request.getParameter(…))` is reported too — a
+  class of genuine timing oracles that a rename could previously hide. Two
+  false-positive shapes are closed at the same time: a "confirm your password"
+  compare read through a framework request object (a `WebRequest` field, with
+  the parameter names in constants) and a confirm pair of method parameters
+  (`newPassword1` / `newPassword2`) no longer fire. A non-secret value compared
+  against request input, or a secret compared against a public literal, stays
+  silent.
+- Timing-attack detection now behaves identically on files with Windows
+  (CRLF) line endings. Previously the "both values are the request's own
+  input" suppression never applied to CRLF files, so confirm-your-password
+  compares in Windows-checked-out Java code were reported as timing oracles.
+- Cross-method DOM XSS is now detected when the fetched content reaches the
+  DOM-writing method through a promise `.then()` callback
+  (`this.get(url).then((body) => { el.innerHTML = body; })`, and the
+  three-method fetch → link → DOMParser/innerHTML module shape). Previously
+  only the `await`/assignment spelling of the same chain was reported — the
+  `.then()` spelling was silent. The existing precision rules carry over: a
+  fetched body handed to `res.send` is still treated as proxy plumbing, and a
+  parameterless callback binds nothing.
+
+## [1.5.5] — 2026-08-27
+
+Hardening release from two independent adversarial review passes over v1.5.4 plus a cross-release regression hunt. No breaking changes. Verified with **no loss of true-positive coverage** (labeled benchmark byte-identical per category; the vulnerable-app sweep's single delta is one hand-verified true positive gained; the clean-OSS false-positive bed was re-baselined with every finding individually verdicted).
+
+### Security — scan-integrity hardening
+- **A pull request can no longer weaken its own scan through configuration changes in the diff**: in-diff reductions to scan depth or file caps, dev-tooling severity demotions, custom sanitizer declarations, and offline-database redirects are all neutralized (extending the protection that already covered exclude patterns), and every neutralization is stated in the scan-integrity banner. Depth-limited scans are marked partial instead of presenting as complete.
+- Generated dashboards and PR comments can no longer be attacked through committed history files or echoed configuration values — all such inputs are strictly validated and escaped at render.
+- Repo-bound license keys are enforced outside GitHub Actions as well; repository comparisons are case-insensitive everywhere; Team-plan repository registrations are validated to a plausible `owner/repo` shape before being stored.
+- `/pullguard ignore` refuses to act on fork pull requests.
+
+### Detection — recall restored and widened
+- Timing-attack detection no longer goes quiet where a stored secret is compared against request input in modern arrow-function handlers, after a nearby re-assignment, or through a field write — while the password-confirmation shapes that are provably not an oracle stay suppressed, now including destructured request reads.
+- The `innerHTML +=` append idiom is detected as an XSS sink everywhere; HTML string literals containing quoted attributes are no longer missed in concatenation; `outerHTML` and `insertAdjacentHTML` gained the same coverage, including across function boundaries.
+- Raw-SQL predicate injection is detected through wrapper calls (`where(not(condition(...)))`-style composition), and a literal-carrying wrapper can no longer resurrect a previously fixed query-builder false positive.
+- A sanitized value concatenated or overwritten with fresh user input is treated as unsafe again; multi-line shell invocations carrying request input are detected again; Java SQL injection through inline-chained JDBC calls is detected again; `.mts`/`.cts` TypeScript modules are fully analyzed.
+- Cursor Project Rules files (`.cursor/rules/*.mdc`) and current Copilot / Claude Code instruction formats are now covered by the agent-instruction rules; MCP configuration files are recognized by content, so renaming one no longer evades change tracking.
+
+### Added
+- **`PULLGUARD_OFFLINE=true`** — a single switch for air-gapped operation: signed embedded rule catalogs, local-only CVE lookups (marked unverified when absent), no registry sweep, and no report leaves the runner. The privacy and sovereignty documentation now enumerates every external call.
+- **CVSS v4.0 support** in CVE severity classification using the official FIRST scoring algorithm.
+
+### Fixed — accuracy
+- SOC 2 evidence cites the correct AICPA criteria (change management under CC8.1; fraud-risk under CC3.3) and PCI DSS 4.0 known-vulnerability evidence cites Requirement 6.3 — with an automated gate verifying every shipped control id against the published standards so numbering drift cannot recur.
+- Routes protected by `router.use(passport.authenticate(...))` are no longer flagged as missing authentication.
+- The documented `thresholds:` configuration block now steers the analyzers; dependency-freshness no longer recommends date-versioned artifacts or pre-releases as upgrade targets; large-repository scans no longer degrade in throughput past 1,000 files.
+
+## [1.5.4] — 2026-08-14
+
+Precision, anti-evasion, and provenance release. No breaking changes; new configuration is additive and opt-in. Verified with **no loss of true-positive coverage** (labeled benchmark byte-identical per category, vulnerable-app sweeps per-finding verdicted, clean-OSS false-positive bed unchanged).
+
+### Added
+- **AI-authorship provenance now records three evidence layers** (opt-in via `aiProvenance.enabled`): marker strings in source comments; the same markers in git commit trailers — where AI coding tools actually write their disclosure by default; and C2PA / Content Credentials provenance manifests on committed image assets, reported as present (unverified — signature validation is on the roadmap). Evidence for EU AI Act Article 50 transparency, never authorship proof; absence of a mark proves nothing.
+- **Vendored findings can stay visible** (opt-in `vendored.visibility: info`): findings in vendored/bundled third-party code are kept at informational severity — annotated with their original severity, excluded from the grade — instead of the default drop. Committed credentials keep full severity either way.
+- **Deterministic dependency-freshness**: the aggregate is no longer skewed by transient registry failures, and an opt-in offline mode makes identical-input scans byte-identical with no network calls.
+- Dev-tooling tiering accepts any-depth path patterns (`**/provision`).
+
+### Fixed — scanner integrity (anti-evasion)
+- **A pull request can no longer remove its own files from security scanning** by editing scan-exclusion configuration in the same diff.
+- **Renaming an agent/MCP configuration file no longer evades detection** — agent-config rules key on the file's content shape, not its name.
+- **A padded line can no longer suppress security findings** — a single over-long line used to classify the whole file as a minified bundle and hide findings on ordinary lines elsewhere in the file. Genuine minified bundles remain excluded.
+- The Check Run integration's authorization was hardened.
+
+### Fixed — detection accuracy
+- Framework query-builder and prose false positives removed across chained verbs, structured predicate builders, and validation-message text, with the high-recall pattern retained (its unique true-positive contribution was measured before any change).
+- `timing_attack` no longer fires on password-confirmation compares regardless of how the fields are named — a compare whose operands are both the current request's own input is not a timing oracle. Genuine oracles (stored-secret, HMAC, basic-auth compares) are pinned as permanent must-fire tests.
+- `insecure_crypto` down-ranks MD5 used for content digests even when the evidence lives in the method signature; password and signing-key uses keep full severity.
+- Vendored recognition covers `_resource` asset trees; `.env` findings no longer report CDN/content-hash paths as credentials; duplication findings fold framework boilerplate; findings name the method actually matched instead of a sibling method absent from the line.
+
+### Fixed — detection coverage
+- **Fetched remote content written into the DOM is now detected as XSS**, including the real-world shape: fetch in one method, a DOMParser round-trip and `innerHTML` write in another. Server-side proxying of upstream responses is deliberately not flagged.
+- `innerHTML` assignments of HTML built by string concatenation are flagged exactly like their template-literal equivalents.
+- RAG prompt-isolation detection follows retrieved content through helper functions that assemble the prompt, across ingestion sources.
+- **Sanitizers now clear only the vulnerability classes they actually mitigate**, everywhere in the analysis — an HTML encoder no longer hides a SQL-injection or request-forgery flow, whether the sanitizer appears inline, in an earlier assignment, or across function boundaries.
+- Multi-line `return` statements are now analyzed across function boundaries in every supported language — previously a silent cross-function blind spot.
+
+## [1.5.3] — 2026-08-09
+
+AI-threat catch-up release. No breaking changes; new detections are additive and reuse existing finding types. Verified with **no loss of true-positive coverage**.
+
+### Added
+- **Comment-injection detection in source code.** PullGuard now inspects source-code comments — the context AI coding assistants read — for two attack classes seen in the wild in 2026: invisible Unicode control characters hidden in comments (the Trojan Source class, and the vector used to smuggle instructions past human review), and comment blocks addressed to AI assistants carrying override, concealment, or exfiltration directives (the vector used to steer coding assistants into leaking repository tokens). Detection is comment-aware — it distinguishes code from comments and is tuned to reduce false positives on ordinary comments that merely mention AI tools — so findings reflect override, concealment, or exfiltration directives rather than incidental mentions. Calibrated against two dozen real open-source repositories, including AI frameworks, agent applications, and MCP servers, before release.
+- **OWASP Top 10 for Agentic Applications (ASI) categorization.** Agentic-risk findings — prompt injection, agent instruction and tool poisoning, MCP configuration risks, over-privileged agent tools, unbounded agent loops, and related detections — now carry their OWASP ASI category in SARIF output, both as a per-finding property and as rule tags. They can be filtered and reported against the published agentic-AI risk taxonomy in GitHub code scanning and other SARIF consumers. Every category identifier and title is verified against the published OWASP list; findings outside the taxonomy carry no tag.
+
+### Fixed
+- **Report source links no longer degrade on ownership-mismatched mounts.** When a repository is mounted with different file ownership than the container user, the entrypoint's own git operations — which resolve the scan reference used for report source links — could still be refused, producing a spurious "dubious ownership" warning after an otherwise successful scan. Those operations now run with the same safe-directory configuration as the scan itself, scoped to the exact path and never a wildcard. Any `GIT_CONFIG_*` environment entries you provide are always preserved.
+
+## [1.5.2] — 2026-08-08
+
+Hardening and AI-threat response release. No breaking changes; new detections are additive and reuse existing finding types. Verified with **no loss of true-positive coverage**.
+
+### Added
+- **Detection of malicious agent hooks and auto-run editor tasks.** PullGuard now inspects hook commands committed in agent settings files, and editor tasks configured to run automatically on folder open — the file surfaces weaponized by the August 2026 self-propagating npm-worm campaign to execute credential-stealing payloads the moment a repository is opened, with no install step and no script file to review. Flags download-and-execute, credential-read, and encoded or inline script payloads; legitimate hooks and ordinary build tasks are unaffected.
+- **Detection of invisible Unicode Tag-block characters** in agent instruction files — the "invisible instruction" vector recently found in malicious published agent skills.
+- **Dependency CVEs are now resolved against `yarn.lock` and `pnpm-lock.yaml`** (all current lockfile versions), extending the lockfile-accuracy fix beyond npm: no more false criticals on already-patched dependencies, and vulnerable resolutions under a clean version range are caught — across the whole JS package-manager ecosystem.
+- **GitHub Security tab severity ranking.** SARIF output now carries the `security-severity` property on security rules, so findings rank Critical/High/Medium/Low in GitHub code scanning instead of landing in generic level buckets.
+
+### Fixed
+- **Git-backed analysis no longer degrades silently in containers.** On a mounted checkout owned by a different user, git refused to run and history-based analyzers (bus factor, secret history, blame, source links) quietly produced nothing. The container now marks the scanned checkout as a git safe.directory — scoped to that exact path, never a wildcard — and any remaining git refusal is reported loudly with the fix instead of vanishing.
+- **Self-hosted server SSO docs corrected to the actual (stricter) behaviour:** an authenticated user with no mapped role is denied by default in every configuration; granting a fallback role always requires an explicit opt-in.
+
+## [1.5.1] — 2026-08-07
+
+Precision and triage-usability release. No breaking changes; new finding types and configuration are additive. Verified with **no loss of true-positive coverage**.
+
+### Added
+- **Dev-tooling tiering (opt-in).** Declare build/preview/test-container paths in `.driftrc.yml` (`devTooling.paths`) and findings there are down-ranked exactly one severity step — annotated with their original severity, never dropped from any surface. Committed credentials and AI-agent attack findings are exempt and keep full severity. Off by default; nothing is inferred from path names.
+- **Self-hosted server: triage without an identity provider (opt-in)** via `PULLGUARD_SERVER_OPEN_TRIAGE=true`. Decisions remain audit-logged (recorded as unauthenticated); the server refuses to start if the flag is combined with SSO, where role-based access governs instead.
+- **Self-hosted server: dashboards link the triage page**, so triage is reachable from every dashboard.
+- **Detection of backdoored MCP tool commands** in committed agent configuration.
+
+### Changed
+- **Light is the default theme** for reports and dashboards (dark remains one click away and persisted).
+- **Polynomial ReDoS is now reported at `minor`** with an explicit O(n²) description; catastrophic-backtracking shapes remain `major`. Nothing is dropped.
+- **Dashboards:** the findings table is sortable, truncated lists are expandable, and the first sort click orders worst-first.
+
+### Fixed
+- **Dependency CVEs are evaluated against the lockfile-resolved version**, not the declared range floor — removing false criticals on already-patched dependencies and catching a vulnerable resolution under a clean floor.
+- **`dangerous_file_tracked` no longer fires on files git ignores** when scanning a repository subdirectory.
+- **Security-check precision**, from a customer evaluation of v1.5.0: framework query-builder injection recall across all chain verbs with per-argument safe-idiom analysis; structured-comparator builders (JPA Criteria, jOOQ, QueryDSL) no longer flagged on bound parameters; bound-parameter `createQuery` calls no longer flagged; browser-side fetches no longer misreported as SSRF; password-confirmation compares no longer flagged as timing attacks; locale/i18n files no longer flagged for secrets; context-gated `insecure_crypto`; bundler-output scoping; and scan determinism pinned at the licensed tier.
+- **Self-hosted server: the triage page shows the assigned quality-gate verdict** (named, with the same condition details CI receives); without an assigned gate the banner is labelled "Critical gate".
+- **Quality gates: clearer verdicts on uploads without a baseline** — the fail-closed behaviour is unchanged, but a failing `new_*` condition now says every finding counts as new and recommends `total_*` metrics for full-inventory uploads.
+- **Self-hosted server: pages show the real server version in the footer and serve a favicon.**
+
+## [1.5.0] — 2026-07-24
+
+AI-agent security release. Adds a dedicated analyzer for AI-agent and MCP configuration, a wave of new AI-agent security checks, and substantially wider prompt-injection coverage — alongside coverage, precision, and compliance improvements. No breaking changes; no change to the scanner output format. New finding types are additive (existing types unchanged). Verified with **no loss of true-positive coverage**.
+
+### Added
+- **New analyzer for AI-agent and MCP configuration** (Pro and above). PullGuard now inspects the files that drive coding agents and Model Context Protocol servers — agent instruction files, MCP server definitions, editor/agent rule files, and agent hook scripts — for hidden-instruction attacks, backdoored tool definitions, and instruction injection a human reviewer would not see.
+- **Detection of over-privileged agent tools** — a tool exposed to a model that passes its model-chosen argument straight into a shell, database, filesystem, or network call with no validation.
+- **Detection of disabled agent human-approval gates**, unbounded agent run budgets, and agent configuration "rug-pulls" (an agent config that changes after a trusted baseline).
+- **Detection of unauthenticated MCP servers** exposed on the network without an authentication layer, and of MCP tool descriptions crafted to inject instructions.
+- **Detection of retrieved-context injection (RAG)** — when a project ingests attacker-influenceable documents and feeds retrieved text into a model prompt without isolating it.
+- **Much wider prompt-injection coverage** — tracing now follows user input across function boundaries and recognises many more AI entry points (agent frameworks, retrieval/agent engines, and hand-rolled calls to model gateways) in more languages.
+- **AI supply-chain checks** — known-CVE fixtures for the AI stack and detection of typosquatted / hallucinated AI package names.
+- **AI usage visibility** now recognises hand-rolled model clients that call provider REST endpoints directly, so a backend that talks to a model without an official SDK no longer reports as having no AI usage.
+- **Per-finding security false-positive override.** A security finding a team marks as a false positive stays visible, reason-required, and reviewable by code owners — but no longer permanently blocks the pull request. It is recorded and audited, never silently dropped.
+
+### Fixed
+- **Reliable large-repository coverage.** Large monorepo scans now report exactly how much of the repository was analyzed and state clearly when a scan was truncated, instead of presenting a partial scan as complete. Committed configuration and credential files (such as `.env` and agent rule files) are now read and analyzed. Use `maxFilesRead` in `.driftrc.yml` to raise the analysis cap.
+- **Zero-day threat rules restored.** The bundled zero-day threat rules (Log4Shell, Text4Shell, SpEL, OGNL, and others) fire correctly again after a regression.
+- **SQL-injection precision.** The pattern-based SQL-injection check no longer fires on provably safe query construction (constant table names, validated integers, escaped or parameter-bound values), while still flagging genuine user-input concatenation.
+- **A broad set of false-positive fixes** across taint precision, injection sinks, redirect and email-header checks, timing-attack detection, ReDoS shape analysis, and vendored-code handling.
+- **Compliance mapping accuracy.** The new AI-agent security findings now contribute evidence to the EU AI Act, ISO/IEC 42001, and NIST AI RMF mappings.
+
+### Changed
+- Analyzer count is now 46 (Free 14 / Pro 44 / Enterprise 46).
+
+---
+
+## [1.4.6] — 2026-07-22
+
+Coverage and accuracy release for AI-era security, plus a second pass on analyzer signal quality. No breaking changes; no change to the scanner output or finding types. Verified with **no loss of true-positive coverage** (OWASP Benchmark results unchanged).
+
+### Added
+- **Broader AI/LLM coverage.** Prompt-injection and sensitive-data-to-model detection now recognises substantially more of the AI SDK surface teams actually use today — current client and streaming call styles, structured-response APIs, composed chains, agent frameworks, managed cloud model services, and the mainstream Java AI stack. Code that was previously invisible to these checks is now covered.
+- **More AI provider credentials recognised as secrets**, including service-account and administrative key formats and several additional model providers and gateways. These now also apply on the commit-history, container, and workflow scanning surfaces.
+- **Wider AI usage visibility.** The AI inventory and AI bill-of-materials recognise additional providers, routers, and OpenAI-compatible gateways — a project built on these no longer reports as having no AI usage.
+- **Detection of unsafe model loading** extended to more of the Python serialization ecosystem commonly used to distribute models.
+
+### Fixed
+- **Correct destination reporting for AI gateways.** Model calls routed through an OpenAI-compatible gateway are attributed to the actual provider rather than to OpenAI, so the AI bill-of-materials names the real data-egress destination.
+- **Compliance control accuracy.** AI-governance control titles now match the published standards exactly, the AI security mapping points at the correct framework subcategory, and additional finding types — including hallucinated/typosquatted dependencies and disabled transport security — now contribute compliance evidence. The compliance summary also reports the correct framework count when AI frameworks are enabled.
+- **Safety-filter opt-outs detected in more forms**, and agent iteration caps set to effectively-unlimited values are now flagged.
+- **Composite AI risk no longer over-escalates.** A composed AI-plus-security finding always carries the severity of its most severe underlying finding, so a finding your configuration has downgraded is never re-raised.
+- **Data-egress reporting is explicit when unavailable.** If the accelerated analysis path is unavailable, the AI usage panel states that data-egress risk was not assessed instead of showing zero.
+- **Less structural noise.** Architecture and complexity checks no longer judge end-to-end test scaffolding as shipped code, framework model boilerplate folds more completely, and the consolidated endpoint-risk finding no longer restates a single already-reported issue.
+
+### Changed
+- The AI bill-of-materials carries standard component identifiers, a document serial number, and a creation timestamp for better interoperability with BOM tooling.
+
+## [1.4.5] — 2026-07-17
+
+Precision and signal-quality release, plus the self-hosted control plane. No breaking changes; no change to the scanner output or finding types. Verified against the OWASP Benchmark and a suite of deliberately-vulnerable applications with **no loss of true-positive coverage**.
+
+### Fixed
+- **Much less structural noise on large real-world codebases.** Parallel data-class / model boilerplate now folds into a single observation instead of one finding per file; the structural analyzers (architecture, complexity, large-file, naming) no longer judge test scaffolding as if it were shipped code; and component-library / styleguide files are no longer reported as unused. Security analysis is unchanged — security findings in test and styleguide code still surface.
+- **Sharper framework query-builder analysis.** Injection detection for Java CMS / ORM query builders is more precise on the safe parameter-bound idioms those frameworks use throughout, so correctly-written queries no longer produce findings.
+- The insecure-temp-file explanation is corrected (a shared-temp file is a readability/confidentiality issue, not a create-time race), and repository "bus factor" is no longer reported for squash-imported histories that have no real timeline.
+
+### Added
+- **Self-hosted control plane (Enterprise).** The customer-hosted server adds server-administered quality-gate policy — defined centrally and enforced in CI as a required status check — GitHub / GitHub Enterprise Server sign-in with team-based access control, and an AWS ECS (Fargate) deployment option alongside the existing Helm chart.
+
+---
+
+## [1.4.4] — 2026-07-15
+
+Reliability, precision, and hardening release. No breaking changes; no change to the scanner output or finding types. Verified against the OWASP Benchmark and a suite of deliberately-vulnerable applications with **no loss of true-positive coverage**.
+
+### Changed
+- **Baseline mode keeps pre-existing security-critical findings visible.** `scan --baseline` now surfaces pre-existing security criticals (marked as pre-existing) and still enforces them at the gate, instead of letting a baseline hide them from view. Everyday non-security noise stays collapsed.
+- **More reliable incremental scanning.** A `--cache` run now consistently reflects the current state of your repository, so a cached scan matches a fresh scan of the same tree.
+
+### Fixed
+- **Fewer false positives** across command-injection and secret detection, tuned to stay quiet on safe code patterns, with no reduction in true-positive coverage.
+
+### Security
+- **Self-hosted server hardening (Enterprise).** The customer-hosted server image adds security response headers, a non-root renderers-only runtime, request-size and repository operation caps, and store-aware readiness probes.
+
+## [1.4.3] — 2026-07-10
+
+### Added
+- **Broader AI-agent & Go security coverage.** Data-flow analysis now follows untrusted input into MCP (Model Context Protocol) tool calls and Go's context-aware APIs (`exec.CommandContext`, the `db.*Context` query methods) and `ioutil` file APIs — closing detection gaps on modern agent and Go codebases (taint-gated; no new false positives).
+- **Self-hosted server — full-inventory visibility.** Repos behind a baseline now report their complete finding inventory to the server dashboard (previously such a repo could appear "clean"); each finding is tagged pre-existing vs. actionable. Scan history now records branch and commit.
+
+### Fixed
+- **AWS ARN false positive.** AWS Secrets Manager ARNs — resource references, not credential values — are no longer mis-flagged as hardcoded secrets in YAML/IaC config.
+
+## [1.4.2] — 2026-07-09
+
+Signal-quality, honesty, and integration release. No breaking changes.
+
+### Added
+- **Embed PullGuard in your own dashboards (Enterprise).** The self-hosted server now exposes a read-only JSON API so you can surface repo grades, security posture, compliance status, and finding trends inside your own control-plane UI — read-only token + CORS allowlist; results only, never source.
+- **Cloudflare Wrangler hardening check.** Flags a Worker still exposed on its default `*.workers.dev` URL (bypassing your zone WAF / rate-limiting).
+- **Free-tier coverage note.** Free scans now state how many analyzers ran, so a free-tier "Security: A" is never mistaken for a full security pass.
+
+### Changed
+- **Security analyzers can no longer be switched off in configuration** — the integrity guarantee is now enforced.
+
+### Fixed
+- Parameterized SQL queries and plain shell `exec()` calls are no longer mis-flagged as SQL injection.
+- Native Check Runs are restored and now attach inline annotations to the Files-changed tab.
+- PR-comment / Check-Run polish (pluralization, trend-arrow direction, actionable-cost headline) and a corrected `.pullguardignore` + air-gapped setup doc.
+
+## [1.4.1] — 2026-07-08
+
+**A verifiable supply chain.** Primarily a supply-chain release — no change to how your code is scanned.
+
+### Supply chain
+- **Published images are now cryptographically signed.** Both the scanner and the self-hosted server images carry a keyless **cosign / Sigstore** signature recorded in the public transparency log — so teams running signed-images-only admission policies can admit them, and anyone can verify authenticity independently of the registry with `cosign verify`. This builds on the SLSA build provenance and SBOM already shipped in 1.4.0.
+
+### Compliance
+- **AI-governance evidence now works on standard online scans**, not just air-gapped runs. The opt-in EU AI Act, ISO/IEC 42001, and NIST AI RMF mappings are delivered to every scan. Still opt-in per framework, and still evidence toward an obligation rather than a certification.
+
+### Enterprise (self-hosted server)
+- **License-gated direct download for the server image.** Enterprise customers can fetch the self-hosted server image over an air-gapped-friendly HTTPS endpoint authenticated with their existing license key, with an integrity checksum to verify the download.
+
+## [1.4.0] — 2026-07-07
+
+**AI-era security & governance.** The biggest PullGuard release yet — see and govern everything AI touches in your codebase, with broader infrastructure coverage, sharper findings, and a verifiable supply chain. (This release also includes the security-hardening and Enterprise improvements previously previewed as 1.3.4, which was never published as its own image.)
+
+### Added
+- **AI usage inventory ("Shadow-AI map") — Enterprise.** A new view lists every external AI provider your code calls — which providers, which models, and where — and flags any call site that sends secrets or personal data to a model. Answers "how does AI touch our codebase?" Visibility only; it never affects your grade.
+- **AI Bill of Materials — Enterprise.** Export a standard CycloneDX ML-BOM of the AI in your codebase (every model and provider, with call-site evidence and a data-egress flag) for procurement and AI-governance requests. Works fully offline.
+- **AI-governance compliance evidence (opt-in).** Map your findings to **EU AI Act, ISO/IEC 42001, and NIST AI RMF** to produce audit evidence — off by default, enable only the frameworks your scope needs. Evidence toward each obligation, not a compliance certification.
+- **AI provider key detection.** Leaked AI-provider API keys (OpenAI, Anthropic, Hugging Face, Google, and more) are now caught as secrets — direct billing and data-egress exposure.
+- **Broader infrastructure & insecure-default coverage.** New checks for world-writable file permissions, over-permissive cloud IAM grants, world-open network ingress, and additional permissive-CORS patterns — each tuned to stay quiet on the safe, idiomatic forms.
+
+### Changed
+- **git-blame tells you when it can't work.** With finding age/owner enabled on a shallow checkout, PullGuard now warns you to deepen the checkout instead of silently leaving findings undated.
+
+### Fixed
+- **Sharper, better-labelled findings.** A class of non-credential issues (infrastructure, smart-contract, and query risks) that used to be reported as "hardcoded secret" now carry their correct category, so filtering and triage by type are accurate. Infrastructure files in nested `infra/`/`deployment/` folders are no longer skipped, and several false-positive sources were removed.
+
+### Supply chain
+- **The scanner image is now verifiable.** Every published image ships **SLSA build provenance and an SBOM** — your security team can confirm how it was built and what's inside before running it (`docker buildx imagetools inspect`).
+
+### Enterprise (self-hosted server)
+- **Get the server image your way.** Private-registry install is fully documented, with an air-gapped mirror flow and a **license-gated direct download** for environments that can't use a container registry — each image carries provenance and an SBOM.
+- **Repository-band licensing** and **dashboard auth hardening** — a sign-in audit trail, brute-force protection, stronger SAML validation, and file-mounted secrets.
+
+### Security
+- A broad internal security-hardening pass across the scanner, licensing, and self-hosted server. No change to normal scans.
+
+### Notes
+- **Anonymous free-tier usage signal (opt-out).** Free scans in GitHub Actions send an anonymous adoption count — no code, no findings, no personal data. Opt out with `telemetry: false` (or `PULLGUARD_TELEMETRY=off` / `DO_NOT_TRACK=1`). Paid, offline, and air-gapped scans never send anything.
+
+---
+
+## [1.3.3] — 2026-06-24
+
+**Self-maintaining baselines, finding ownership, and editor integration.**
+
+### Added
+- **Self-maintaining baseline** — a new Action input lets the scan that already runs on your base branch write and refresh your baseline itself, so your "new findings only" view stays accurate without a separate baseline step to keep in sync.
+- **Finding age & owner** — opt in to show each finding's "introduced" date and author (from your git history) in the HTML report and dashboard.
+- **Single sign-on for the self-hosted dashboard (Enterprise)** — log in to your self-hosted PullGuard dashboard with your identity provider (OIDC or SAML) and gate access by role. Your code and findings stay inside your own boundary.
+- **PullGuard for VS Code** — see your findings inline in the editor (Problems panel, quick-fixes, grade status bar), rendered from your scan report — no scanner runs in the editor.
+
+---
+
+## [1.3.2] — 2026-06-24
+
+**Baseline accuracy.** Your PR "new findings only" view now reflects your plan's full analyzer set, so pre-existing work is correctly suppressed on licensed scans.
+
+### Added
+- **Tidy pre-existing security in PR comments** — an opt-in setting collapses security findings that already exist in your baseline into a separate, counted section, so a PR's inline list focuses on what that PR introduced. New security findings still appear inline, and every security finding stays in the full report and the build gate — nothing is hidden.
+- **Send results to a self-hosted dashboard (Enterprise)** — new Action inputs let your pipeline post scan results to a PullGuard server you run inside your own boundary. Results only — your source never leaves your runners.
+
+### Fixed
+- **Baselines now reflect your plan's analyzers.** Generate your baseline with the same Action/image you scan with so "new findings only" works correctly on licensed scans.
+
+### Notes
+- Security findings always appear on a PR by design — the delta hides resolved-elsewhere work, never security.
+
+---
+
+## [1.3.1] — 2026-06-23
+
+**Reporting, dashboards & visibility.** Turn scan results into something every role can use — all **air-gapped**: single self-contained HTML files, no network.
+
+### Added
+- **Self-contained HTML report** — findings with a severity breakdown, fix-cost, finding dates, and **clickable links straight to the offending file and line** on your git host.
+- **Over-time dashboard** — score / findings / fix-cost / AI-era-risk trends, with **drill-down to a scan's findings and their exact file:line**, finding owner & age, exploit priority, a **branch / PR view selector**, and **SOC 2 posture over time**.
+- **Portfolio view** across every repository PullGuard runs on.
+- **Light / dark theme** toggle.
+- **Finding date-stamps** ("first discovered" + introduced date/author), **triage** (acknowledge a finding without suppressing it), **baselines beyond PRs** (only-new-findings on pushes/schedules), and an **SLA / aging build gate**.
+- Report + dashboard are **rendered and uploaded as CI artifacts** on every run.
+
+### Fixed
+- Java false positive where large files could report "0 functions".
+- Duplication percentage could exceed 100%; boilerplate data-class duplication is now treated as an observation rather than actionable cost.
+- `--version` now reports the real release version.
+
+---
+
 ## [1.3.0] — 2026-06-19
 
 The **AI-era security release**. PullGuard adds a new category of checks for the security risks that AI-assisted development introduces — both the code your team writes with AI and the code that calls AI — alongside continued false-positive reduction. **44 analyzers** (Free 14 / Pro 42 / Team & Enterprise 44). Pin it with `image-pin: v1.3.0`, or stay on `image-pin: 1` (re-pointed to v1.3.0) to pick it up on your next run.

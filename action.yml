@@ -1,6 +1,6 @@
 # WHY: GitHub Marketplace Action for one-line PullGuard setup.
 # Free tier (14 analyzers) works with no license key.
-# Pro (42 analyzers / 1 repo) / Team (all 43 / 10 repos) / Enterprise (unlimited, contact sales) unlocked via PULLGUARD_LICENSE_KEY secret.
+# Pro (44 of 46 analyzers / 1 repo) / Team (all 46 / 10 repos) / Enterprise (unlimited, contact sales) unlocked via PULLGUARD_LICENSE_KEY secret.
 #
 # Usage:
 #   - uses: pullguard-dev/pullguard-action@v1
@@ -11,7 +11,7 @@
 #       license-key: ${{ secrets.PULLGUARD_LICENSE_KEY }}
 
 name: 'PullGuard Code Scanner'
-description: 'Code quality, security & compliance on every PR. 43 analyzers, N-hop taint tracking, SOC 2 evidence, cost estimation.'
+description: 'Code quality, security & compliance on every PR. 46 analyzers, N-hop taint tracking, SOC 2 evidence, cost estimation.'
 author: 'PullGuard'
 
 branding:
@@ -20,7 +20,7 @@ branding:
 
 inputs:
   license-key:
-    description: 'PullGuard license key — unlocks Pro (42 of 43 analyzers; 1 repo), Team (all 43 incl. custom-rules + SOC 2; 10 repos), or Enterprise (all 43; unlimited repos + SSO + SLA — contact sales). Free tier (14 analyzers: core + dangerous-files + repo-hygiene) works without a key.'
+    description: 'PullGuard license key — unlocks Pro (44 of 46 analyzers; 1 repo), Team (all 46 incl. custom-rules + SOC 2; 10 repos), or Enterprise (all 46; unlimited repos + SSO + SLA — contact sales). Free tier (14 analyzers: core + dangerous-files + repo-hygiene) works without a key.'
     required: false
     default: ''
   fail-on-severity:
@@ -43,10 +43,42 @@ inputs:
     description: 'When true, POST the scan report to the PullGuard GitHub App backend (/api/app/report) so findings appear as native Check Run annotations on the PR Files-changed view. Requires the PullGuard App to be installed on the repo. Default: false (backwards-compatible; Step Summary + PR comment still render).'
     required: false
     default: 'false'
+  delta:
+    description: 'Force "Clean as You Code" delta filtering — surface only findings introduced relative to base-ref (plus security criticals) — on NON-PR events too (push, schedule, workflow_dispatch). On pull_request this is already automatic. Use with base-ref to diff against a chosen ref. Default: false (full inventory off-PR).'
+    required: false
+    default: 'false'
+  base-ref:
+    description: 'Git ref to diff against when delta filtering off-PR (e.g. a release tag like v1.2.0, or origin/main). Ignored on pull_request events (the PR target branch is used automatically). Requires a deep enough checkout (actions/checkout fetch-depth: 0) for the ref to be present.'
+    required: false
+    default: ''
   image-pin:
     description: 'Which scanner image the action runs. Default `1` — the moving major-line tag that always resolves to the newest stable v1.x.y RELEASE (re-pointed only when a signed release is cut, never per-merge), so scans stay current with security improvements yet reproducible. Set `latest` for the bleeding-edge image rebuilt on every merge to main. Pin an exact release tag (`v1.0.0`) or a `sha256:<hex>` digest to freeze one version for change-controlled / air-gapped environments. SHA tags (e.g. `4fdfc1a`) are retained 7 days; release tags `v[0-9]+.[0-9]+.[0-9]+` are preserved forever and the `1` / `1.0` lines re-point to them (ADR-0054 Phase A / ADR-0066). Examples: `image-pin: 1`, `image-pin: latest`, `image-pin: v1.0.0`, `image-pin: sha256:4ab06b5dde376477c9747406da72f6bb80ff471490a5af200d7ff3943f26355e`.'
     required: false
     default: '1'
+  collapse-preexisting-security:
+    description: 'When true, in delta mode the PR comment collapses PRE-EXISTING security findings (already in your committed baseline) into a separate counted section, so the inline list shows what THIS PR introduced. New security findings still surface inline, and every security finding remains in the full report, SARIF, and the fail-on-severity gate (nothing is hidden). Requires a tier-matched baseline. Default: false.'
+    required: false
+    default: 'false'
+  server-url:
+    description: 'Optional: base URL of your self-hosted PullGuard server (ADR-0087), e.g. https://pullguard.yourcompany.com. When set (with server-token), the scan RESULTS (not source) are POSTed to <url>/api/scans after the scan so they appear on your central dashboard. Best-effort — a failed upload never fails the scan.'
+    required: false
+    default: ''
+  server-token:
+    description: 'Ingest bearer token for your self-hosted PullGuard server (pair with server-url). Store as a secret.'
+    required: false
+    default: ''
+  update-baseline:
+    description: 'When true, write/refresh .drift-baseline.json from this scan and commit it. Run this on a PUSH to your base branch (e.g. develop/main) — a full scan at your license tier — so the committed baseline matches what PR-delta scans subtract against. Ignored on pull_request events. Your workflow must commit the updated file (see docs). This removes the separate keyed baseline-generation step. Default: false.'
+    required: false
+    default: 'false'
+  blame:
+    description: 'When true, annotate each finding with its git-blame "introduced" date, commit, and author, so the HTML report + dashboard artifacts show finding age and owner. Requires a deep checkout (actions/checkout fetch-depth: 0) for the history to be present; best-effort otherwise (findings just stay undated). Off by default — blame-per-finding adds scan latency. Default: false.'
+    required: false
+    default: 'false'
+  gate:
+    description: 'When true, enforce the Quality Gate your organisation administers on its self-hosted PullGuard server: the scan uploads results, the server evaluates the gate assigned to this repo, and this step exits non-zero when the gate does not pass — mark the check required in your branch-protection rules to make it a merge gate. Requires server-url + server-token. Fails CLOSED: if no verdict can be obtained (server unreachable / bad token), the step fails rather than silently passing. Independent of fail-on-severity, which always remains a floor a gate cannot weaken. Default: false.'
+    required: false
+    default: 'false'
 
 outputs:
   score:
@@ -66,13 +98,27 @@ runs:
       id: scan
       shell: bash
       env:
+        # WHY (26-hat RC review 2026-07-14): secrets are exported as step env so
+        # the `docker run` below can pass them with `-e VAR` (pass-through) rather
+        # than `-e VAR=<value>`, keeping the values OFF the docker argv (which is
+        # world-readable via /proc/<pid>/cmdline on the runner for the scan's
+        # duration). GITHUB_TOKEN is added here for the same reason.
+        GITHUB_TOKEN: ${{ github.token }}
         PULLGUARD_LICENSE_KEY: ${{ inputs.license-key }}
         PULLGUARD_FAIL_SEVERITY: ${{ inputs.fail-on-severity }}
         PULLGUARD_HOURLY_RATE: ${{ inputs.hourly-rate }}
         PULLGUARD_CONFIG: ${{ inputs.config }}
         PULLGUARD_SCAN_PATH: ${{ inputs.path }}
         PULLGUARD_REPORT_TO_APP: ${{ inputs.report-to-app }}
+        PULLGUARD_DELTA: ${{ inputs.delta }}
+        PULLGUARD_BASE_REF: ${{ inputs.base-ref }}
         PULLGUARD_IMAGE_PIN: ${{ inputs.image-pin }}
+        PULLGUARD_COLLAPSE_PREEXISTING_SECURITY: ${{ inputs.collapse-preexisting-security }}
+        PULLGUARD_SERVER_URL: ${{ inputs.server-url }}
+        PULLGUARD_SERVER_TOKEN: ${{ inputs.server-token }}
+        PULLGUARD_UPDATE_BASELINE: ${{ inputs.update-baseline }}
+        PULLGUARD_BLAME: ${{ inputs.blame }}
+        PULLGUARD_GATE: ${{ inputs.gate }}
       # WHY: Pull and run the Docker image directly. The entrypoint handles
       # everything: scan, step summary, PR comment, severity threshold, outputs.
       # Using docker run instead of container: directive gives us control over
@@ -124,9 +170,13 @@ runs:
           cp "${GITHUB_EVENT_PATH}" "${{ github.workspace }}/.github-event.json"
         fi
 
+        # WHY (26-hat RC review 2026-07-14): secret-bearing vars use docker's
+        # pass-through form `-e VAR` (value read from the step env, NOT placed on
+        # the argv). Non-secret GitHub metadata stays inline — leaking public
+        # repo/sha/event on the argv is harmless.
         docker run --rm \
           -v "${{ github.workspace }}:/workspace" \
-          -e GITHUB_TOKEN="${{ github.token }}" \
+          -e GITHUB_TOKEN \
           -e GITHUB_REPOSITORY="${{ github.repository }}" \
           -e GITHUB_EVENT_NAME="${{ github.event_name }}" \
           -e GITHUB_EVENT_PATH="/workspace/.github-event.json" \
@@ -134,12 +184,20 @@ runs:
           -e GITHUB_STEP_SUMMARY="/workspace/.step-summary.md" \
           -e GITHUB_OUTPUT="/workspace/.github-output" \
           -e GITHUB_WORKSPACE="/workspace" \
-          -e PULLGUARD_LICENSE_KEY="${PULLGUARD_LICENSE_KEY}" \
+          -e PULLGUARD_LICENSE_KEY \
           -e PULLGUARD_FAIL_SEVERITY="${PULLGUARD_FAIL_SEVERITY}" \
           -e PULLGUARD_HOURLY_RATE="${PULLGUARD_HOURLY_RATE}" \
           -e PULLGUARD_CONFIG="${PULLGUARD_CONFIG}" \
           -e PULLGUARD_SCAN_PATH="${PULLGUARD_SCAN_PATH}" \
           -e PULLGUARD_REPORT_TO_APP="${PULLGUARD_REPORT_TO_APP}" \
+          -e PULLGUARD_DELTA="${PULLGUARD_DELTA}" \
+          -e PULLGUARD_BASE_REF="${PULLGUARD_BASE_REF}" \
+          -e PULLGUARD_COLLAPSE_PREEXISTING_SECURITY="${PULLGUARD_COLLAPSE_PREEXISTING_SECURITY}" \
+          -e PULLGUARD_SERVER_URL="${PULLGUARD_SERVER_URL}" \
+          -e PULLGUARD_SERVER_TOKEN \
+          -e PULLGUARD_UPDATE_BASELINE="${PULLGUARD_UPDATE_BASELINE}" \
+          -e PULLGUARD_BLAME="${PULLGUARD_BLAME}" \
+          -e PULLGUARD_GATE="${PULLGUARD_GATE}" \
           "${IMAGE_REF}"
 
         # WHY: Copy outputs from container-written files to actual GitHub paths
@@ -163,5 +221,8 @@ runs:
         path: |
           pullguard-report.json
           pullguard-report.md
+          pullguard-report.html
+          pullguard-dashboard.html
+          pullguard.sarif
         retention-days: 30
         if-no-files-found: ignore
